@@ -1,0 +1,9 @@
+## Interface: 16001, 11509, 120105
+## Title: |cff00ff88ForeverFlipAlert|r
+## Notes: Real-time 0-second AH order-book scanner, smelting/BS arbitrage, personal Take-Profit, and Falling-Knife detector for WoW: Forever (100% ToS-compliant).
+## Author: igorclira
+## Version: 2.2.0
+## OptionalDeps: TradeSkillMaster, TradeSkillMaster_AppHelper
+## SavedVariables: ForeverFlipAlertDB
+
+ForeverFlipAlert.lua

@@ -1,0 +1,15 @@
+# Local agent memory & guardrails
+.agents/
+AGENTS.md
+
+# Local personal helper scripts (contain local WoW paths / account IDs)
+apply_tsm_config.ps1
+ah_watcher.ps1
+portfolio_report.ps1
+
+# Backups & temporary files
+*.bak*
+*.dryrun.lua
+*.log
+.DS_Store
+Thumbs.db
