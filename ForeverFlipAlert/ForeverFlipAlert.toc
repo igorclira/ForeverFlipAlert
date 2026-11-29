@@ -6,4 +6,5 @@
 ## OptionalDeps: TradeSkillMaster, TradeSkillMaster_AppHelper
 ## SavedVariables: ForeverFlipAlertDB
 
+AnalystFeed.lua
 ForeverFlipAlert.lua
