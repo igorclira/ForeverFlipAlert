@@ -3,8 +3,10 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
+import re
 import sqlite3
 import struct
 import subprocess
@@ -150,6 +152,46 @@ def ask(db, market, question, args):
     print(answer, flush=True)
 
 
+# First 24 cells are the ASCII header FFA. Measure from the first to last white
+# run, then confirm the candidate rectangle with the same checksum as live pages.
+FEED_HEADER = re.compile(
+    rb"(?<!W)W{1,24}B{2,72}W{2,48}B{2,48}W{1,24}B{2,72}W{2,48}B{2,48}W{1,24}B{4,120}(?=W)"
+)
+
+
+def locate_feed(image):
+    gray = image.convert("L")
+    width, height = gray.size
+    pixels = gray.point([ord("B") if v < 64 else ord("W") if v > 191 else ord(".")
+                         for v in range(256)]).tobytes()
+    for y in range(0, height, 2):
+        row = pixels[y * width:(y + 1) * width]
+        for match in FEED_HEADER.finditer(row):
+            pitch = (match.end() - match.start()) / 22
+            left = round(match.start() - pitch)
+            right = left + round(32 * pitch)
+            if left < 0 or right > width or pitch < 2:
+                continue
+            # Fractional UI scaling can round either end of the header by a pixel.
+            for adjustment in (0, 1, -1, 2, -2):
+                panel_width = right - left + adjustment
+                for offset in range(math.ceil(pitch)):
+                    top = y - offset
+                    box = (left, top, left + panel_width, top + round(panel_width / 2))
+                    if top >= 0 and box[2] <= width and box[3] <= height and unpack_page(gray.crop(box)):
+                        return box
+    return None
+
+
+def wait_for_feed(grabber):
+    print("Waiting for WoW on the primary display. Open the AH, enable /ffa feed and run /ffa scan.", flush=True)
+    while True:
+        box = locate_feed(grabber.grab())
+        if box:
+            return box
+        time.sleep(.75)
+
+
 def pick_box():
     import tkinter as tk
     from PIL import ImageGrab, ImageTk
@@ -179,7 +221,7 @@ def watch(db, args):
     if sys.platform == "win32":
         import ctypes
         ctypes.windll.user32.SetProcessDPIAware()
-    box = args.box or pick_box()
+    box = args.box or (wait_for_feed(ImageGrab) if args.auto_box else pick_box())
     print("Watching screen box", box, "Press Ctrl+C to stop.", flush=True)
     receiver = Receiver()
     def review(market):
@@ -203,7 +245,8 @@ def read_screen(db, args, box, receiver, reviews, review, image_grab):
             if scan:
                 market, new = save_scan(db, scan)
                 if new:
-                    print(market, scan["completedAt"], len(scan["alerts"]), "alerts", flush=True)
+                    print(f"{market} {scan['completedAt']} | {scan['priced']}/{scan['requested']} priced | "
+                          f"{scan['timeouts']} timeouts | {len(scan['alerts'])} alerts", flush=True)
                     if args.adapter or args.endpoint:
                         reviews.submit(review, market)
         time.sleep(.08)
@@ -214,7 +257,9 @@ def main():
     parser.add_argument("--db", type=Path, default=Path.home()/".foreverflip"/"memory.sqlite3")
     commands = parser.add_subparsers(dest="command", required=True)
     w = commands.add_parser("watch")
-    w.add_argument("--box", nargs=4, type=int, metavar=("LEFT","TOP","RIGHT","BOTTOM"))
+    selection = w.add_mutually_exclusive_group()
+    selection.add_argument("--auto-box", action="store_true", help="Find the visible feed automatically on the primary display")
+    selection.add_argument("--box", nargs=4, type=int, metavar=("LEFT","TOP","RIGHT","BOTTOM"))
     a = commands.add_parser("ask")
     n = commands.add_parser("note")
     fact = commands.add_parser("fact", help="Set a standing instruction included with every model")
