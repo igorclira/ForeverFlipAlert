@@ -162,10 +162,30 @@ local state = {
     queueIdx = 0,
     waitingItemId = nil,
     timeoutTimer = nil,
+    paceTimer = nil,
     lastPrices = {},
+    scanStats = nil,
+    lastScanStats = nil,
     alertCooldown = {},
     ticker = nil,
 }
+
+local function CancelTimeout()
+    if state.timeoutTimer then
+        state.timeoutTimer:Cancel()
+        state.timeoutTimer = nil
+    end
+end
+
+local function StopLiveScan()
+    state.scanning = false
+    state.waitingItemId = nil
+    CancelTimeout()
+    if state.paceTimer then
+        state.paceTimer:Cancel()
+        state.paceTimer = nil
+    end
+end
 
 local function FormatGold(copper)
     if not copper then return "?" end
@@ -246,13 +266,14 @@ local function ComputeBatchBuyCost(itemID, qtyNeeded)
     return nil
 end
 
-local function SuggestBuyQty(unitPrice, wallQty, spd)
-    if not unitPrice or unitPrice <= 0 then return 1 end
-    local maxBudget = math.min(250000, math.floor((GetMoney() or 250000) * 0.25))
-    local byBudget = math.max(1, math.floor(maxBudget / unitPrice))
-    local byWall   = math.max(1, wallQty or 1)
-    local bySpd    = (spd and spd > 0) and math.max(1, math.floor(spd * 0.5)) or byWall
-    return math.max(1, math.min(byBudget, byWall, bySpd))
+local function GetBuyBudget()
+    return math.min(250000, math.floor((GetMoney() or 0) * 0.25))
+end
+
+local function SuggestBuyQty(unitPrice, availableQty, spd, budget)
+    local byBudget = math.floor(budget / unitPrice)
+    local byVolume = spd > 0 and math.floor(spd * 0.5) or availableQty
+    return math.min(byBudget, availableQty, byVolume)
 end
 
 -- ============================================================================
@@ -346,8 +367,7 @@ local function GetRow(idx)
         print("|cff00ff88[FFA]|r Opening AH for " .. tostring(link) .. " (Shift-click link if using TSM Browse)")
 
         if state.ahOpen then
-            state.scanning = false
-            state.waitingItemId = nil
+            StopLiveScan()
             local ah = _G.AuctionHouseFrame
             if ah then
                 if ah.SetDisplayMode and _G.AuctionHouseFrameDisplayMode then
@@ -376,7 +396,10 @@ end
 -- ============================================================================
 -- EVALUATION: MY STOCK P&L, TAKE PROFIT, SELL SPIKE, DIPS & KNIVES
 -- ============================================================================
+local ScanClock = GetTimePreciseSec or GetTime
+
 local function EvaluateAndRender()
+    local evaluationStartedAt = ScanClock()
     local alerts = {}
     local now = GetTime()
     local newHighPriority = false
@@ -488,7 +511,10 @@ local function EvaluateAndRender()
                     local wallQty   = info.wallQty15 or info.minQty or 0
                     local wallCost  = info.wallCost15 or 0
                     local nextP     = info.nextPrice15 or 0
-                    local isThinGap = (nextP >= info.minPrice * 1.15) and (wallCost > 0 and wallCost <= 300000) and (spd == 0 or wallQty <= spd * 1.2)
+                    local buyBudget = GetBuyBudget()
+                    local buyQty = SuggestBuyQty(info.minPrice, info.minQty, spd, buyBudget)
+                    local isThinGap = info.canClearShelf and nextP >= info.minPrice * 1.15
+                        and wallCost > 0 and wallCost <= buyBudget and wallQty <= math.floor(spd * 0.5)
                     local isFlooded = (wallCost > 400000) or (spd > 0 and wallQty > spd * 2.0)
 
                     local dropVsMkt = (mktVal and mktVal > 0 and recentVal) and (recentVal / mktVal) or 1.0
@@ -550,9 +576,7 @@ local function EvaluateAndRender()
                         end
                     elseif liquidOk then
                         if isThinGap then
-                            local gapPct = math.floor(100 * (nextP * 0.95 - info.minPrice) / info.minPrice + 0.5)
-                            local buyQty = SuggestBuyQty(info.minPrice, wallQty, spd)
-                            local estCost = buyQty * info.minPrice
+                            local gapPct = math.floor(100 * (nextP * 0.95 * wallQty - wallCost) / wallCost + 0.5)
                             table.insert(alerts, {
                                 priority = 2,
                                 sortVal = -gapPct,
@@ -560,12 +584,12 @@ local function EvaluateAndRender()
                                 itemName = dispName,
                                 key = "GAP_" .. item.id,
                                 line1 = "|cff00ff88[THIN GAP +" .. gapPct .. "%]|r |cffffffff" .. dispName .. "|r @ " .. FormatGold(info.minPrice) .. " -> " .. FormatGold(nextP) .. " |cffaaaaaa(" .. wallQty .. "x shelf" .. spdTag .. ")|r",
-                                line2 = "|cffffff88ACTION:|r Buy |cff00ff88" .. buyQty .. "x|r (~" .. FormatGold(estCost) .. ") & relist @ " .. FormatGold(nextP) .. " (0c undercut)",
+                                line2 = "|cffffff88ACTION:|r Clear |cff00ff88" .. wallQty .. "x|r (" .. FormatGold(wallCost) .. ") & relist @ " .. FormatGold(nextP) .. " (0c undercut)",
                             })
-                        elseif safeVal and recentVal and info.minPrice <= (safeVal * item.buyPct) and not isFlooded then
+                        elseif buyQty > 0 and safeVal and recentVal
+                            and info.minPrice <= (safeVal * item.buyPct) and not isFlooded then
                             local pct = math.floor(100 * info.minPrice / safeVal + 0.5)
                             local estProfit = (recentVal * 0.95) - info.minPrice
-                            local buyQty = SuggestBuyQty(info.minPrice, wallQty, spd)
                             local estCost = buyQty * info.minPrice
                             table.insert(alerts, {
                                 priority = 3,
@@ -588,6 +612,7 @@ local function EvaluateAndRender()
         return (a.sortVal or 0) < (b.sortVal or 0)
     end)
 
+    local renderStartedAt = ScanClock()
     for i = 1, #rowPool do rowPool[i]:Hide() end
     local dealCount, knifeCount = 0, 0
     for idx, al in ipairs(alerts) do
@@ -628,6 +653,13 @@ local function EvaluateAndRender()
     if newHighPriority then
         PlaySound(SOUNDKIT.READY_CHECK or 8960, "Master")
     end
+    local stats = state.scanStats
+    stats.priced = pricedCount
+    stats.alerts = #alerts
+    stats.evaluate = renderStartedAt - evaluationStartedAt
+    stats.render = ScanClock() - renderStartedAt
+    stats.total = ScanClock() - stats.startedAt
+    state.lastScanStats = stats
 end
 
 -- ============================================================================
@@ -635,44 +667,49 @@ end
 -- ============================================================================
 local SendNextQuery
 
-local function CancelTimeout()
-    if state.timeoutTimer then state.timeoutTimer:Cancel(); state.timeoutTimer = nil end
-end
-
-local function AdvanceQueue()
+local function AdvanceQueue(resultAt)
     CancelTimeout()
     state.waitingItemId = nil
     if not state.scanning or not state.ahOpen then return end
+    local stats = state.scanStats
+    stats.response = stats.response + resultAt - stats.sentAt
     state.queueIdx = state.queueIdx + 1
     if state.queueIdx > #state.activeList then
         state.scanning = false
         EvaluateAndRender()
         return
     end
-    C_Timer.After(0.07, SendNextQuery)
+    local paceStartedAt = ScanClock()
+    state.paceTimer = C_Timer.NewTimer(0.07, function()
+        state.paceTimer = nil
+        stats.pacing = stats.pacing + ScanClock() - paceStartedAt
+        SendNextQuery()
+    end)
 end
 
 SendNextQuery = function()
-    if not state.scanning or not state.ahOpen then return end
+    if not state.scanning or not state.ahOpen or state.waitingItemId or state.paceTimer then return end
+    local stats = state.scanStats
+    local now = ScanClock()
     if C_AuctionHouse.IsThrottledMessageSystemReady and not C_AuctionHouse.IsThrottledMessageSystemReady() then
+        stats.throttledAt = stats.throttledAt or now
         return
     end
     local id = state.activeList[state.queueIdx]
-    if not id then
-        state.scanning = false
-        EvaluateAndRender()
-        return
+    if stats.throttledAt then
+        stats.throttle = stats.throttle + now - stats.throttledAt
+        stats.throttledAt = nil
     end
     state.waitingItemId = id
     statusText:SetText("|cffffff00Live scanning " .. state.queueIdx .. "/" .. #state.activeList .. "...|r")
-    C_AuctionHouse.SendSearchQuery(MakeKey(id), {}, false)
-
-    CancelTimeout()
+    stats.sentAt = ScanClock()
     state.timeoutTimer = C_Timer.NewTimer(2.0, function()
         if state.scanning and state.waitingItemId == id then
-            AdvanceQueue()
+            stats.timeouts = stats.timeouts + 1
+            AdvanceQueue(ScanClock())
         end
     end)
+    C_AuctionHouse.SendSearchQuery(MakeKey(id), {}, false)
 end
 
 local function StartLiveScan(idList, isManual, isMyStock)
@@ -692,6 +729,16 @@ local function StartLiveScan(idList, isManual, isMyStock)
     end
     state.myStockMode = isMyStock and true or false
     state.activeList = targetList
+    state.lastPrices = {}
+    state.scanStats = {
+        mode = state.myStockMode and "Stock" or (targetList == SMELT_IDS and "Smelt" or "Full"),
+        startedAt = ScanClock(),
+        queries = #targetList,
+        timeouts = 0,
+        response = 0,
+        throttle = 0,
+        pacing = 0,
+    }
     state.scanning = true
     state.queueIdx = 1
     state.waitingItemId = nil
@@ -735,9 +782,7 @@ f:SetScript("OnEvent", function(self, event, arg1)
         statusText:SetText("AH Open — click |cff00ff88Smelt|r, |cff00ff88Full|r, or |cff00ff88My Stock|r (v2.2).")
     elseif event == "AUCTION_HOUSE_CLOSED" then
         state.ahOpen = false
-        state.scanning = false
-        state.waitingItemId = nil
-        CancelTimeout()
+        StopLiveScan()
         if state.ticker then state.ticker:Cancel(); state.ticker = nil end
         state.autoEnabled = false
         autoBtn:SetText("Auto (2m): OFF")
@@ -748,27 +793,39 @@ f:SetScript("OnEvent", function(self, event, arg1)
     elseif event == "COMMODITY_SEARCH_RESULTS_UPDATED" and state.scanning then
         local itemID = arg1
         if itemID and itemID == state.waitingItemId then
+            local resultAt = ScanClock()
             local num = C_AuctionHouse.GetNumCommoditySearchResults(itemID) or 0
             local totQty = C_AuctionHouse.GetCommoditySearchResultsQuantity(itemID) or 0
             local minP, minQ, wallQty, wallCost, nextP = 0, 0, 0, 0, 0
             local tiers = {}
+            local canClearShelf = num <= 50
+                and C_AuctionHouse.HasFullCommoditySearchResults
+                and C_AuctionHouse.HasFullCommoditySearchResults(itemID)
             if num > 0 then
                 local firstInfo = C_AuctionHouse.GetCommoditySearchResultInfo(itemID, 1)
                 if firstInfo and firstInfo.unitPrice then
                     minP = firstInfo.unitPrice
                     minQ = firstInfo.quantity or 0
                     local threshold = minP * 1.15
+                    local previousPrice = minP
                     for i = 1, math.min(num, 50) do
                         local r = C_AuctionHouse.GetCommoditySearchResultInfo(itemID, i)
                         if r and r.unitPrice then
                             local q = r.quantity or 0
+                            if r.unitPrice < previousPrice or q <= 0 then canClearShelf = false end
+                            previousPrice = r.unitPrice
                             table.insert(tiers, { p = r.unitPrice, q = q })
                             if r.unitPrice < threshold then
+                                if r.containsOwnerItem or r.containsAccountItem or (r.numOwnerItems or 0) > 0 then
+                                    canClearShelf = false
+                                end
                                 wallQty = wallQty + q
                                 wallCost = wallCost + (r.unitPrice * q)
                             elseif nextP == 0 then
                                 nextP = r.unitPrice
                             end
+                        else
+                            canClearShelf = false
                         end
                     end
                 end
@@ -776,13 +833,15 @@ f:SetScript("OnEvent", function(self, event, arg1)
             state.lastPrices[itemID] = {
                 minPrice = minP, minQty = minQ, totalQty = totQty,
                 wallQty15 = wallQty, wallCost15 = wallCost, nextPrice15 = nextP, tiers = tiers,
+                canClearShelf = canClearShelf,
             }
-            AdvanceQueue()
+            AdvanceQueue(resultAt)
         end
     elseif event == "ITEM_SEARCH_RESULTS_UPDATED" and state.scanning then
         local itemKey = arg1
         local itemID = itemKey and itemKey.itemID
         if itemID and itemID == state.waitingItemId then
+            local resultAt = ScanClock()
             local num = C_AuctionHouse.GetNumItemSearchResults(itemKey) or 0
             local totQty = C_AuctionHouse.GetItemSearchResultsQuantity(itemKey) or 0
             local minP, minQ, wallQty, wallCost, nextP = 0, 0, 0, 0, 0
@@ -813,7 +872,7 @@ f:SetScript("OnEvent", function(self, event, arg1)
                 minPrice = minP, minQty = minQ, totalQty = totQty,
                 wallQty15 = wallQty, wallCost15 = wallCost, nextPrice15 = nextP, tiers = tiers,
             }
-            AdvanceQueue()
+            AdvanceQueue(resultAt)
         end
     end
 end)
@@ -827,6 +886,16 @@ SlashCmdList["FOREVERFLIPALERT"] = function(msg)
         f:Show(); StartLiveScan(FULL_IDS, true, false)
     elseif msg == "stock" then
         f:Show(); StartLiveScan(BuildOwnedIdList(), true, true)
+    elseif msg == "stats" then
+        local stats = state.lastScanStats
+        if stats then
+            print(string.format(
+                "[FFA] %s | %d/%d priced | %d timeouts | %d alerts | total %.2fs | responses %.2fs | throttle %.2fs | pacing %.2fs | evaluation %.1fms | render %.1fms",
+                stats.mode, stats.priced, stats.queries, stats.timeouts, stats.alerts, stats.total,
+                stats.response, stats.throttle, stats.pacing, stats.evaluate * 1000, stats.render * 1000))
+        else
+            print("[FFA] Complete a scan to see timings.")
+        end
     else
         if f:IsShown() then f:Hide() else f:Show() end
     end

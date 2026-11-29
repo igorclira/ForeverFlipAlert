@@ -14,7 +14,8 @@ Unlike hourly market snapshots, `ForeverFlipAlert` queries live order-book depth
   - Alerts `[TAKE PROFIT]` whenever live net sale price (after 5% AH cut) is **≥ +25% above your personal `smartavgbuy`**.
   - Alerts `[SELL SPIKE]` when owned items spike above their historical average.
 - **`[THIN GAP]` & `[CLEAN DIP]` + Smart Buy Quantities:**
-  - Automatically suggests a safe buy quantity capped by the cheap wall size, **50% of daily sold volume**, and **25g or 25% of your bag gold** max risk per flip.
+  - Thin-gap alerts require a complete commodity order book and price the entire cheap shelf across tiers. They only recommend a reset when the full shelf fits the lower of **25g or 25% of your bag gold** and **50% of regional daily sold volume**.
+  - Clean-dip suggestions are capped by the cheapest tier, the same gold limit, and the volume limit when sales volume is available.
 - **`[FALLING KNIFE]` & `[OWNED KNIFE]` Warnings:**
   - Flags items actively repricing downward (`dbrecent ≤ 78%` of 14-day `dbmarket`, or flooded walls below historical) so you don't catch a falling knife — and warns separately if you already hold stock.
 - **Stack-Aware Smelting & Blacksmithing Arbitrage:**
@@ -71,6 +72,7 @@ Talk to any Auctioneer to open the window automatically, or use:
 - `/ffa scan` — Run a **Full** live order-book scan (~16s) across all watchlist & arbitrage items
 - `/ffa smelt` — Run a quick **Smelt / BS Arbitrage** scan (~3s)
 - `/ffa stock` — Run a **My Stock** P&L scan across only items you currently own
+- `/ffa stats` — Print the last completed scan's timing, priced item count, timeouts, and alert count. For a timing comparison, run `/ffa scan` twice and capture `/ffa stats` after each scan.
 - **Auto (2m) button** — Automatically re-scans every 2 minutes while the AH window is open (plays a Ready Check sound on new high-priority deals)
 
 > **Tip for Buying Commodities:** WoW: Forever uses the modern LIFO commodity AH. Clicking a row in `ForeverFlipAlert` opens the item in Blizzard's **WoW UI** Buy tab, which also avoids occasional `"Failed to buy auction"` errors in TSM Browse during fast-moving commodity walls.
