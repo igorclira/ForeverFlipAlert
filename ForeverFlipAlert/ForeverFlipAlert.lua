@@ -398,6 +398,35 @@ end
 -- ============================================================================
 local ScanClock = GetTimePreciseSec or GetTime
 
+-- Only completed Full scans publish an account-wide snapshot for the desktop analyst.
+local function SaveAnalystSnapshot(alerts, stats)
+    local rows = {}
+    for i, alert in ipairs(alerts) do
+        rows[i] = {
+            signal = alert.key,
+            name = alert.itemName,
+            summary = alert.line1:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""),
+            detail = alert.line2:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""),
+            quantity = alert.quantity,
+            capitalCopper = alert.capitalCopper,
+            projectedProfitCopper = alert.profit and math.floor(alert.profit + 0.5),
+        }
+    end
+    ForeverFlipAlertDB = ForeverFlipAlertDB or {}
+    ForeverFlipAlertDB.analystSnapshot = {
+        version = 1,
+        completedAt = date("!%Y-%m-%dT%H:%M:%SZ"),
+        realm = GetRealmName(),
+        faction = UnitFactionGroup("player"),
+        bagGoldCopper = GetMoney(),
+        priced = stats.priced,
+        requested = stats.queries,
+        timeouts = stats.timeouts,
+        alerts = rows,
+    }
+    ForeverFlipAlertFeed.Publish(ForeverFlipAlertDB.analystSnapshot)
+end
+
 local function EvaluateAndRender()
     local evaluationStartedAt = ScanClock()
     local alerts = {}
@@ -480,6 +509,7 @@ local function EvaluateAndRender()
                             itemID = rec.clickId,
                             itemName = rec.name,
                             key = "ARB_" .. rec.outId,
+                            quantity = batch * (rec.yield or 1), capitalCopper = batchMatCost, profit = batchProfit,
                             line1 = "|cff33ccff[" .. rec.tag .. " +" .. math.floor(roi + 0.5) .. "%]|r |cffffffff" .. rec.name .. "|r  " .. batch .. "x Net: |cff00ff88+" .. FormatGold(batchProfit) .. "|r  |cffaaaaaa(+" .. FormatGold(unitProfit) .. "/ea" .. liqTag .. ")|r" .. slowWarn,
                             line2 = "|cffccccccACTION:|r " .. rec.action .. " (Cost: " .. FormatGold(batchMatCost) .. ")",
                         })
@@ -513,7 +543,8 @@ local function EvaluateAndRender()
                     local nextP     = info.nextPrice15 or 0
                     local buyBudget = GetBuyBudget()
                     local buyQty = SuggestBuyQty(info.minPrice, info.minQty, spd, buyBudget)
-                    local isThinGap = info.canClearShelf and nextP >= info.minPrice * 1.15
+                    local gapProfit = nextP * 0.95 * wallQty - wallCost
+                    local isThinGap = info.canClearShelf and gapProfit > 0 and nextP >= info.minPrice * 1.15
                         and wallCost > 0 and wallCost <= buyBudget and wallQty <= math.floor(spd * 0.5)
                     local isFlooded = (wallCost > 400000) or (spd > 0 and wallQty > spd * 2.0)
 
@@ -533,6 +564,7 @@ local function EvaluateAndRender()
                             itemID = item.id,
                             itemName = dispName,
                             key = "TP_" .. item.id,
+                            quantity = owned, profit = totalGain,
                             line1 = "|cff00ff88[TAKE PROFIT +" .. roi .. "%]|r |cffffffff" .. dispName .. "|r @ " .. FormatGold(info.minPrice) .. " |cff00ff88(You own: " .. owned .. "x | +" .. FormatGold(totalGain) .. " net)|r",
                             line2 = "|cff00ff88ACTION:|r Bought Avg " .. FormatGold(avgBuy) .. " -> Post 0c undercut now!",
                         })
@@ -547,7 +579,7 @@ local function EvaluateAndRender()
                             line1 = "|cffffaa00[SELL SPIKE " .. pct .. "%]|r |cffffffff" .. dispName .. "|r @ " .. FormatGold(info.minPrice) .. " |cff00ff88(You own: " .. owned .. "x)|r",
                             line2 = "|cff00ff88ACTION:|r Pull " .. owned .. "x from Bank/Bags & POST NOW! (Hist: " .. FormatGold(histVal) .. ")",
                         })
-                    elseif isFallingKnife and not isThinGap then
+                    elseif isFallingKnife then
                         local dropPct = math.floor(100 * (1 - math.min(dropVsMkt, dropVsHist)) + 0.5)
                         if owned > 0 then
                             local avgStr = avgBuy and ("Avg: " .. FormatGold(avgBuy)) or ("14d Mkt: " .. FormatGold(mktVal or histVal))
@@ -576,15 +608,16 @@ local function EvaluateAndRender()
                         end
                     elseif liquidOk then
                         if isThinGap then
-                            local gapPct = math.floor(100 * (nextP * 0.95 * wallQty - wallCost) / wallCost + 0.5)
+                            local gapPct = math.floor(100 * gapProfit / wallCost + 0.5)
                             table.insert(alerts, {
                                 priority = 2,
                                 sortVal = -gapPct,
                                 itemID = item.id,
                                 itemName = dispName,
                                 key = "GAP_" .. item.id,
+                                quantity = wallQty, capitalCopper = wallCost, profit = gapProfit,
                                 line1 = "|cff00ff88[THIN GAP +" .. gapPct .. "%]|r |cffffffff" .. dispName .. "|r @ " .. FormatGold(info.minPrice) .. " -> " .. FormatGold(nextP) .. " |cffaaaaaa(" .. wallQty .. "x shelf" .. spdTag .. ")|r",
-                                line2 = "|cffffff88ACTION:|r Clear |cff00ff88" .. wallQty .. "x|r (" .. FormatGold(wallCost) .. ") & relist @ " .. FormatGold(nextP) .. " (0c undercut)",
+                                line2 = "|cffffff88ACTION:|r Clear |cff00ff88" .. wallQty .. "x|r (" .. FormatGold(wallCost) .. ") & relist @ " .. FormatGold(nextP) .. " (net +" .. FormatGold(gapProfit) .. ")",
                             })
                         elseif buyQty > 0 and safeVal and recentVal
                             and info.minPrice <= (safeVal * item.buyPct) and not isFlooded then
@@ -597,6 +630,7 @@ local function EvaluateAndRender()
                                 itemID = item.id,
                                 itemName = dispName,
                                 key = "BUY_" .. item.id,
+                                quantity = buyQty, capitalCopper = estCost, profit = estProfit * buyQty,
                                 line1 = "|cff55ff88[CLEAN DIP " .. pct .. "%]|r |cffffffff" .. dispName .. "|r @ " .. FormatGold(info.minPrice) .. " |cffaaaaaa(wall:" .. wallQty .. "x" .. spdTag .. ")|r",
                                 line2 = "|cffffff88ACTION:|r Buy |cff00ff88" .. buyQty .. "x|r (~" .. FormatGold(estCost) .. ") -> Sell ~" .. FormatGold(recentVal) .. " (+" .. FormatGold(estProfit) .. "/ea)",
                             })
@@ -660,6 +694,7 @@ local function EvaluateAndRender()
     stats.render = ScanClock() - renderStartedAt
     stats.total = ScanClock() - stats.startedAt
     state.lastScanStats = stats
+    if state.activeList == FULL_IDS then SaveAnalystSnapshot(alerts, stats) end
 end
 
 -- ============================================================================
@@ -886,6 +921,8 @@ SlashCmdList["FOREVERFLIPALERT"] = function(msg)
         f:Show(); StartLiveScan(FULL_IDS, true, false)
     elseif msg == "stock" then
         f:Show(); StartLiveScan(BuildOwnedIdList(), true, true)
+    elseif msg == "feed" then
+        ForeverFlipAlertFeed.Toggle()
     elseif msg == "stats" then
         local stats = state.lastScanStats
         if stats then

@@ -101,3 +101,7 @@ Want to help improve `ForeverFlipAlert`? Check out [CONTRIBUTING.md](CONTRIBUTIN
 ## License
 
 MIT License — see [LICENSE](LICENSE) for details.
+
+## Desktop gold-making analyst (prototype)
+
+The optional companion remembers scans, trade notes, standing instructions, and past advice in a local SQLite database. You can change models later. It can also record scans with no model connected. [Windows setup and adapter protocol](companion/README.md).
