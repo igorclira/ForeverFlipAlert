@@ -1,0 +1,4 @@
+{
+  "name":"foreverflip", "version":"0.1.0",
+  "mcpServers":{"foreverflip":{"command":"py","args":["-3","${extensionPath}/companion/start_mcp.py"],"timeout":180000}}
+}

@@ -105,3 +105,7 @@ MIT License — see [LICENSE](LICENSE) for details.
 ## Desktop gold-making analyst (prototype)
 
 The optional companion remembers scans, trade notes, standing instructions, and past advice in a local SQLite database. You can change models later. It can also record scans with no model connected. [Windows setup and adapter protocol](companion/README.md).
+
+## Connect an AI assistant
+
+Use the [MCP connection guide](companion/MCP.md) for Antigravity, Claude Desktop, Gemini CLI, ChatGPT and other MCP clients.
