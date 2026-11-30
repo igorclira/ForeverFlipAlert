@@ -1,6 +1,6 @@
 """Install dependencies into a versioned per-user cache, then run the server."""
 import hashlib
-import os
+import site
 from pathlib import Path
 import subprocess
 import sys
@@ -26,7 +26,9 @@ def main():
             except OSError:
                 if not target.is_dir():
                     raise
+    # pywin32 registers its nested modules and DLL directory through pywin32.pth.
     sys.path.insert(0, str(target))
+    site.addsitedir(str(target))
     import runpy
     runpy.run_path(str(HERE / "mcp_server.py"), run_name="__main__")
 
