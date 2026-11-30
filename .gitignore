@@ -13,3 +13,5 @@ portfolio_report.ps1
 *.log
 .DS_Store
 Thumbs.db
+
+__pycache__/
